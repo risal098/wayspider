@@ -166,10 +166,10 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
     if args.sd:
         getSubdomains(subdomainonlyfilename)
     if args.about:
-    		print(nasecs_text)
+        print(nasecs_text)
     if args.vwp:
-    		validatewp(wpcfile)
-    		validatewp(winfile)
+        validatewp(wpcfile)
+        validatewp(winfile)
     if listfile:
         with open(listfile, "r", encoding="utf-8") as file:
             while (line := file.readline()):

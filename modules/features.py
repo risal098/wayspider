@@ -144,11 +144,11 @@ def showStatus(filename):
 
 def checkStatusUrl(url):
 	try:
-		  response = requests.get(url)
-		  # Print only the HTTP status code
-		  print(response.status_code, " --response from internet")
+		response = requests.get(url)
+		# Print only the HTTP status code
+		print(response.status_code, " --response from internet")
 	except requests.exceptions.RequestException as e:
-		  print(f"Error: {e}")  # Handle request errors
+		print(f"Error: {e}")  # Handle request errors
 
 
 def getUrlFromFile(source, url):
