@@ -1,9 +1,18 @@
 from modules.fetch import *
 from modules.features import *
+from plugins.ocrpdf import *
+from plugins.secjsfind import *
+from plugins.subdomain import *
+from plugins.urlparameter import *
+from plugins.wpleak import *
+from modules.content_keyword import *
+from modules.continue_progress import *
 import json
 import os
 import argparse
 import ast
+import time
+
 # dump https://web.archive.org/web/20250301002714/https://example.com/
 
 if __name__ == "__main__":
@@ -62,12 +71,20 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
                         help='bypass 403,404 and any restriction by fetching 200 status on wayback storage')
     parser.add_argument('-m', '--match-bypass', type=str,
                         help='check if url exist in bypass list also request in internet, and will generate bypass/wayback to check')
+    parser.add_argument('-f', '--filter-automate', action="store_true",
+                        help='filter url for automate processing, supported extension: .pdf,.sql,.txt,.xlsx,.docx,.log,.LOG ')
+    parser.add_argument('--f1',  action="store_true",
+                        help='filter url for automate processing, but with additional heuristic keywords, supported extension: .pdf,.sql,.txt,.xlsx,.docx,.log,.LOG ')
     parser.add_argument('-c', '--check-url', type=str,
                         help='check if url exist in status list and give code to wayback')
     # parser.add_argument('--rc', type=str,
     #                   help='check with regex if url exist in status list and give code to wayback')
     parser.add_argument('-s', '--status-url',  action="store_true",
                         help='show status url')
+    parser.add_argument('--cs',  action="store_true",
+                        help='check sensitive content keyword in the urls')
+    parser.add_argument('--url-param',  action="store_true",
+                        help='get url with parameter for fuzzing later')
     parser.add_argument('--sdp',   action="store_true",
                         help='show subdomains with protocol')
     parser.add_argument('--sd',   action="store_true",
@@ -87,16 +104,18 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
     check = args.check_url
     listfile = args.list
     # subdomains=args.subdomains
+    filter_automate = args.filter_automate
+    filter_automate2 = args.f1
+    check_sensitive = args.cs
     match_bypass = args.match_bypass
     user_exp_sens = list(ast.literal_eval(args.exp_sens)
                          ) if args.exp_sens else []
     user_exp_non_sens = list(ast.literal_eval(
         args.exp_non_sens)) if args.exp_non_sens else []
+    urlparam=args.url_param
 
    # hardcode expresion for matching (common data/access exposure)
-    common_exp_non_sens = ["token", "userid", "id=", "admin", ".xls", ".xml", ".xlsx", ".json", ".pdf", ".sql", "doc", ".docx", ".pptx", ".txt", ".git", ".zip", ".tar.gz", ".tgz", ".bak", ".7z", ".rar", "log", "cache", ".secret", ".db", "backup", ".yml", ".gz", "config", ".csv", ".yaml", ".md", ".md5", ".exe", ".dll", ".bin",
-                           ".ini", ".bat", ".sh", ".tar", ".deb", ".rpm", ".iso", ".img", ".env", ".apk", ".msi", ".dmg", ".tmp", ".crt", ".pem", "key", "pub", "asc", "readme", "debug"]
-    common_exp_sens = ["eyJ", "wp-content", "wp-json"]
+
 
     non_sens_keyword = common_exp_non_sens+user_exp_non_sens
     sens_keyword = common_exp_sens+user_exp_sens
@@ -114,43 +133,33 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
     wpcfile="wpcontent.txt"
     winfile="wpinclude.txt"
     wpjsonfile="wpjson.txt"
+    autofile="filtered_auto.txt"
     # keyword status
     keyword_status = {"sens": {}, "nonsens": {}}
 
     if domain:
-        rawfilename = domain+"/"+rawfilename
-        urlfilename = domain+"/"+urlfilename
-        statusurlfilename = domain+"/"+statusurlfilename
-        bypassfilename = domain+"/"+bypassfilename
-        subdomainfilename = domain+"/"+subdomainfilename
-        subdomainonlyfilename = domain+"/"+subdomainonlyfilename
-        non_sens_name = domain+"/"+non_sens_name
-        sens_name = domain+"/"+sens_name
-        statusfoundfile = domain+"/"+statusfoundfile
-        wpcfile = domain+"/"+wpcfile
-        winfile = domain+"/"+winfile
-        wpjsonfile = domain+"/"+wpjsonfile
-        keyword_status = statusInsert(
-            common_exp_non_sens, common_exp_sens, user_exp_non_sens, user_exp_sens, keyword_status)
-        fetch_website_wayback(rawfilename, domain)
-        urlFetcher(rawfilename, urlfilename)
-        statusUrlFetcher(rawfilename, statusurlfilename)
-        statusBypassFetcher(rawfilename, bypassfilename)
-        keyword_status = commonKeywordFetcher(urlfilename, sens_name,
-                                              sens_keyword, keyword_status)
-        keyword_status = userKeywordFetcher(urlfilename, sens_name,
-                                            sens_keyword, keyword_status)
-        keyword_status = commonNonSensKeywordFetcher(
-            urlfilename, non_sens_name, non_sens_keyword, keyword_status)
-        keyword_status = userNonSensKeywordFetcher(
-            urlfilename, non_sens_name, non_sens_keyword, keyword_status)
-        writeStatusFound(statusfoundfile, keyword_status)
-        subdomainFetch(urlfilename, subdomainfilename)
-        subdomainOnlyFetch(urlfilename, subdomainonlyfilename)
-        wpcontentFetch(urlfilename,wpcfile)
-        wpincludeFetch(urlfilename,winfile)
-        wpjsonuser(urlfilename,wpjsonfile)
-        showStatus(statusfoundfile)
+        process_domain(
+                        domain,
+                        rawfilename,
+                        urlfilename,
+                        statusurlfilename,
+                        bypassfilename,
+                        subdomainfilename,
+                        subdomainonlyfilename,
+                        non_sens_name,
+                        sens_name,
+                        statusfoundfile,
+                        wpcfile,
+                        winfile,
+                        wpjsonfile,
+                        common_exp_non_sens,
+                        common_exp_sens,
+                        user_exp_non_sens,
+                        user_exp_sens,
+                        sens_keyword,
+                        non_sens_keyword,
+                        keyword_status
+                    )
     if bypass:
         getUrlFromFile(bypassfilename, bypass)
     if match_bypass:
@@ -170,39 +179,38 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
     if args.vwp:
         validatewp(wpcfile)
         validatewp(winfile)
+    if filter_automate:
+        filter_automate_url(supported_automation_extension)
+    if filter_automate2:
+        filter_automate_url(supported_automation_extension_case1,exclude_keywords)
+    if check_sensitive:
+        wayback_url_fetcher(autofile)
+    if urlparam:
+        get_url_param()
     if listfile:
         with open(listfile, "r", encoding="utf-8") as file:
             while (line := file.readline()):
                 domain = line.strip()
-                rawfilename = domain+"/"+rawfilename
-                urlfilename = domain+"/"+urlfilename
-                statusurlfilename = domain+"/"+statusurlfilename
-                bypassfilename = domain+"/"+bypassfilename
-                subdomainfilename = domain+"/"+subdomainfilename
-                subdomainonlyfilename = domain+"/"+subdomainonlyfilename
-                non_sens_name = domain+"/"+non_sens_name
-                sens_name = domain+"/"+sens_name
-                statusfoundfile = domain+"/"+statusfoundfile
-                wpcfile = domain+"/"+wpcfile
-                winfile = domain+"/"+winfile
-                wpjsonfile = domain+"/"+wpjsonfile
-                keyword_status = statusInsert(
-                    common_exp_non_sens, common_exp_sens, user_exp_non_sens, user_exp_sens, keyword_status)
-                fetch_website_wayback(rawfilename, domain)
-                urlFetcher(rawfilename, urlfilename)
-                statusUrlFetcher(rawfilename, statusurlfilename)
-                statusBypassFetcher(rawfilename, bypassfilename)
-                keyword_status = commonKeywordFetcher(urlfilename, sens_name,
-                                                      sens_keyword, keyword_status)
-                keyword_status = userKeywordFetcher(urlfilename, sens_name,
-                                                    sens_keyword, keyword_status)
-                keyword_status = commonNonSensKeywordFetcher(
-                    urlfilename, non_sens_name, non_sens_keyword, keyword_status)
-                keyword_status = userNonSensKeywordFetcher(
-                    urlfilename, non_sens_name, non_sens_keyword, keyword_status)
-                writeStatusFound(statusfoundfile, keyword_status)
-                subdomainFetch(urlfilename, subdomainfilename)
-                subdomainOnlyFetch(urlfilename, subdomainonlyfilename)
-                wpcontentFetch(urlfilename,wpcfile)
-                wpincludeFetch(urlfilename,winfile)
-                wpjsonuser(urlfilename,wpjsonfile)
+                process_domain(
+                    domain,
+                    rawfilename,
+                    urlfilename,
+                    statusurlfilename,
+                    bypassfilename,
+                    subdomainfilename,
+                    subdomainonlyfilename,
+                    non_sens_name,
+                    sens_name,
+                    statusfoundfile,
+                    wpcfile,
+                    winfile,
+                    wpjsonfile,
+                    common_exp_non_sens,
+                    common_exp_sens,
+                    user_exp_non_sens,
+                    user_exp_sens,
+                    sens_keyword,
+                    non_sens_keyword,
+                    keyword_status
+                )
+    
