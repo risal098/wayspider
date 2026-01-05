@@ -71,10 +71,16 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
                         help='bypass 403,404 and any restriction by fetching 200 status on wayback storage')
     parser.add_argument('-m', '--match-bypass', type=str,
                         help='check if url exist in bypass list also request in internet, and will generate bypass/wayback to check')
-    parser.add_argument('-f', '--filter-automate', action="store_true",
-                        help='filter url for automate processing, supported extension: .pdf,.sql,.txt,.xlsx,.docx,.log,.LOG ')
-    parser.add_argument('--f1',  action="store_true",
-                        help='filter url for automate processing, but with additional heuristic keywords, supported extension: .pdf,.sql,.txt,.xlsx,.docx,.log,.LOG ')
+    parser.add_argument('-f', '--filter-automate', type=int,
+                        help='filter url for automate processing, supported extension: .pdf,.sql,.txt,.xlsx,.docx,.log,.LOG ' \
+                        '\n 1: basic supported extension \n 2: additional heuristic keywords for sensitive data exposure' \
+                        ' \n 3: case 2 with special pdf name pattern ')
+   # parser.add_argument('--f1',  action="store_true",
+   #                     help='filter url for automate processing, but with additional heuristic keywords, supported extension: .pdf,.sql,.txt,.xlsx,.docx,.log,.LOG ')
+    parser.add_argument('--f-all', type=int,
+                        help='filter url for automate processing without excluded keyword, supported extension: .pdf,.sql,.txt,.xlsx,.docx,.log,.LOG ' \
+                        '\n 1: basic supported extension \n 2: additional heuristic keywords for sensitive data exposure' \
+                        ' \n 3: case 2 with special pdf name pattern ')
     parser.add_argument('-c', '--check-url', type=str,
                         help='check if url exist in status list and give code to wayback')
     # parser.add_argument('--rc', type=str,
@@ -95,6 +101,15 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
                         help='validate wp content and wp include')                                                
     parser.add_argument('--about', action="store_true",
                         help='about this tool')
+    parser.add_argument('--jsscleanurl', action="store_true",
+                        help='filter out js url to be cleaner, and compatible for secret finder feature')
+    parser.add_argument('--jsalive', action="store_true",
+                        help=' it will check name and status code 200')
+    parser.add_argument('--jssecret', action="store_true",
+                        help='find secret in js files from cleaned js url list')
+    parser.add_argument('--reset-continue-all', action="store_true",
+                        help='reset all continue progress to start from beginning')
+
     args = parser.parse_args()
 
     # target variable to save the program arguments
@@ -105,7 +120,7 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
     listfile = args.list
     # subdomains=args.subdomains
     filter_automate = args.filter_automate
-    filter_automate2 = args.f1
+    #filter_automate2 = args.f1
     check_sensitive = args.cs
     match_bypass = args.match_bypass
     user_exp_sens = list(ast.literal_eval(args.exp_sens)
@@ -113,6 +128,12 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
     user_exp_non_sens = list(ast.literal_eval(
         args.exp_non_sens)) if args.exp_non_sens else []
     urlparam=args.url_param
+    js_clean_url=args.jsscleanurl
+    js_filter=args.jsalive
+    js_secret=args.jssecret
+    reset_continue=args.reset_continue_all
+    filter_automate_all = args.f_all
+
 
    # hardcode expresion for matching (common data/access exposure)
 
@@ -179,14 +200,6 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
     if args.vwp:
         validatewp(wpcfile)
         validatewp(winfile)
-    if filter_automate:
-        filter_automate_url(supported_automation_extension)
-    if filter_automate2:
-        filter_automate_url(supported_automation_extension_case1,exclude_keywords)
-    if check_sensitive:
-        wayback_url_fetcher(autofile)
-    if urlparam:
-        get_url_param()
     if listfile:
         with open(listfile, "r", encoding="utf-8") as file:
             while (line := file.readline()):
@@ -213,4 +226,27 @@ __  _  _______  ___.__. ____________ |__| __| _/___________
                     non_sens_keyword,
                     keyword_status
                 )
-    
+    if filter_automate:
+        #print("Filtering automate url with option ",filter_automate)
+        filter_automate_url(supported_automation_extension_list[filter_automate-1],exclude_keywords)
+    if filter_automate_all:
+        #print("Filtering automate url with option ",filter_automate_all)
+        filter_automate_url(supported_automation_extension_list[filter_automate_all-1])
+
+    if urlparam:
+        get_url_param()
+    if js_clean_url:
+        filterjsurl()
+    if js_filter:
+        getjsurlclean()
+    if reset_continue:
+        initContinueJson()
+        initContinueCsv()
+    try:
+        if check_sensitive:
+            wayback_url_fetcher(autofile)
+        if js_secret:
+            jsfindsecret()
+    except KeyboardInterrupt:
+        print("\n[!] Interrupted by user. auto-saving... Exiting...")
+        sys.exit(0)

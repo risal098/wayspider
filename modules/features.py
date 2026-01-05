@@ -20,9 +20,17 @@ from bs4 import BeautifulSoup
 from io import BytesIO
 from docx import Document
 import phonenumbers
+from concurrent.futures import ThreadPoolExecutor
+import csv
+import subprocess
+import asyncio
+import aiohttp
+import aiofiles
 red = "\033[32m"
 endred = "\033[32m"+"\033[0m"
-
+CONCURRENCY = 50      
+TIMEOUT = 10          
+sem = asyncio.Semaphore(CONCURRENCY)
 
 
 def ensure_temp_cache_dir(foldername):
@@ -86,7 +94,7 @@ def commonKeywordFetcher(source, filename, keyword, keyword_status):
 		while (line := file.readline()):
 			target = line.strip()
 			for x in keyword:
-				if re.search(re.escape(x), target):
+				if re.search(x, target):
 					outfile.write(target + "\n")
 					keyword_status["sens"][x] = 1
 	return keyword_status
@@ -97,7 +105,7 @@ def commonNonSensKeywordFetcher(source, filename, keyword, keyword_status):
 		while (line := file.readline()):
 			target = line.strip()
 			for x in keyword:
-				if re.search(re.escape(x), target, re.IGNORECASE):
+				if re.search(x, target, re.IGNORECASE):
 					outfile.write(target + "\n")
 					keyword_status["nonsens"][x] = 1
 	return keyword_status
@@ -197,6 +205,7 @@ def matchBypass(source, url):
 	getUrlFromFile(source, url)
 
 
+
 def process_domain(
     domain,
     rawfilename,
@@ -280,6 +289,12 @@ def process_domain(
     #url parameter
     get_url_param(urlfilename,domain)
 	
+	#continue progress json
+    initContinueJson(domain+"/continue_progress.json")
+    initContinueCsv(filename=domain+"/sens_result.csv")
+
+	# js clean url
+    filterjsurl(urlfilename,domain=domain)
 
 
 
@@ -333,25 +348,30 @@ def docx_to_text(data):
     return "\n".join(texts)
 
 def extract_text_from_bytes(data):
-    mime = detect_type(data)
+	mime = detect_type(data)
+	try:
+		if mime == "application/pdf":
+			return pdf_to_text(data)
 
-    if mime == "application/pdf":
-        return pdf_to_text(data)
+		elif "spreadsheetml" in mime:
+			return xlsx_to_text(data)
 
-    elif "spreadsheetml" in mime:
-        return xlsx_to_text(data)
+		elif "wordprocessingml" in mime:
+			return docx_to_text(data)
 
-    elif "wordprocessingml" in mime:
-        return docx_to_text(data)
+		elif mime in ["text/plain", "application/sql"]:
+			return data.decode("utf-8", errors="ignore")
 
-    elif mime in ["text/plain", "application/sql"]:
-        return data.decode("utf-8", errors="ignore")
+		elif mime == "text/html":
+			return html_to_text(data)
 
-    elif mime == "text/html":
-        return html_to_text(data)
-
-    else:
-        return ""
+		else:
+			return ""
+	except KeyboardInterrupt:
+		raise
+	except Exception as e:
+		print(f"Error extracting text: {e}")
+		return ""
 
 
 
@@ -368,12 +388,14 @@ def filter_automate_url(
 	output_file="filtered_auto.txt"
 ):
 	end_pattern = re.compile("|".join(supported_automation_extension), re.IGNORECASE)
+	print(supported_automation_extension)
 
 	with open(input_file, "r", encoding="utf-8") as infile, \
 		 open(output_file, "w", encoding="utf-8") as outfile:
 
 		for line in infile:
 			url = line.strip()
+			#time.sleep(0.01)
 			if not url:
 				continue
 
@@ -409,24 +431,37 @@ def extract_phone_numbers(text):
 	result=[]
 	for match in phonenumbers.PhoneNumberMatcher(text, "ID"):
 		result.append(match.raw_string)
+	#print("ce",result)
 	return result
 
 
 def match_sens_keywords(text,keywords):
 	result=[]
+	resultdict={}
 	compiled = {
     ext: re.compile(pattern, re.IGNORECASE)
     for ext, pattern in keywords.items()
 				}
 	for ext, rx in compiled.items():
 		matches = rx.findall(text)
+		#print("")
 		if matches:
+			#print("found keyword in ext:",ext)
 			foundkeyword=1
-			print(f"{ext} matches:")
+			#print(f"{ext} matches:")
+			resultdict[ext]=[]
 			for m in matches:
 				#print("  ", m)
 				result.append(m)
-	return set(result+extract_phone_numbers(text))
+				resultdict[ext] = resultdict.get(ext, []) + [m]
+	phone_number=extract_phone_numbers(text)
+	if phone_number!=[]:
+		resultdict["phone_number"]=set(phone_number)
+	if resultdict=={}:
+		return set()
+	resultdict={key: set(value) for key, value in resultdict.items()}
+	#print("ce",result	)
+	return resultdict
 def match_sens_jskeywords(text,keywords):
 	result={}
 	compiled = {
@@ -444,19 +479,107 @@ def match_sens_jskeywords(text,keywords):
 	return result
 
 def wayback_url_fetcher(input_file):
-	with open(input_file, "r", encoding="utf-8") as infile:
+	startreq=time.time()
+	special_pdf_keywords = re.compile("|".join(special_pdf), re.IGNORECASE)
+	if not os.path.exists("filtered_auto.txt"):
+		print("filtered_auto.txt not found, auto run filter defaul")
+		filter_automate_url(supported_automation_extension_list[1])
+		#return
+	with open(input_file, "r", encoding="utf-8") as infile,  open("sensitive_content_found.txt","a") as f:
+		print("start sensitive content keyword checking..")
+		continue_url=loadContinueFromJson("continue_progress.json")
+		continue_csv=loaddatacsv(filename="sens_result.csv")
+		#print("continue csv",continue_csv)
+		latest_url=continue_url["latest_url_basic"]
+		continue_url_status=False
 		for line in infile:
 			url = line.strip()
 			url = url.split()
 			url=url[1]
-			response=requests.get(url)
-			if response.status_code==200:
-				data=response.content
-				text=extract_text_from_bytes(data)
-				textfound=match_sens_keywords(text,sensitive_content_keyword)
-				if textfound!=set():
-					print(red+"[SENSITIVE CONTENT FOUND] "+url+endred)
-					print(textfound)
+			#print("processing url:",url)
+			#print(latest_url=="")
+			if  (latest_url=="" and continue_url_status==False):
+				continue_url_status=True
+			elif url==latest_url :
+				continue_url_status=True
+				continue 
+			elif url!=latest_url and continue_url_status==False:
+				continue
+
+			if continue_url_status==True :
+				print("continue from latest url:",latest_url,"\n\nand now process",url)
+				retry_count=0
+				while True:
+					try:
+						url = line.strip()
+						url = url.split()
+						url=url[1]
+						print("fetching",url)
+						response=requests.get(url)
+						if response.status_code==200:
+							data=response.content
+							text=extract_text_from_bytes(data)
+							starttime = time.time()
+							print("matching keyword..")
+							textfound=match_sens_keywords(text,sensitive_content_keyword)
+							print("matching keyword",time.time()-starttime)
+							print(text)
+							if textfound==set() and special_pdf_keywords.search(url):
+								print("special pdf keyword found in url, we gonna fight one more time..")
+								pdf_data = io.BytesIO(data)  # Wrap binary content in BytesIO
+								doc = fitz.open(stream=pdf_data, filetype="pdf")  # Open the PDF
+								ocr_text=pdf_to_images_in_memory2(doc) + pdftext_to_text(data)
+								#print(ocr_text)
+								textfound=match_sens_keywords(ocr_text,sensitive_content_keyword)
+							if textfound!=set():
+								print(red+"[SENSITIVE CONTENT FOUND] "+url+endred)
+								f.write(f"URL: {url}\n")
+								#print(textfound)
+								countsens=initCountModelCsv()
+								continue_csv["url"].append(url)	
+								for key,value in textfound.items():
+									f.write(f"  [*] Found keyword type: {key}\n")
+									countsens[key]=1
+									if key=="phone_number":
+										for phone in value:
+											print(" --|>  Phone Number Found"+'\t->>\t'+phone)
+											f.write(" --|>  Phone Number Found"+'\t->>\t'+phone + "\n")
+										continue_csv["phone_number"].append(len(value))
+									else:
+										for match in value:
+											#print("  "+match+"\n")
+											match=(key+'\t->>\t'+match.encode('ascii','ignore').decode('utf-8'))
+											print(" --|>  ",(match))
+											f.write(" --|>  " + match + "\n")
+										continue_csv[key].append(len(value))
+								for key,value in countsens.items():
+									if value==0:
+										continue_csv[key].append(0)
+								f.write(f"===<>===[END URL CONTENT]=<>==<>===\n")
+						continue_url["latest_url_basic"]=url
+						saveContinueToJson("continue_progress.json",continue_url)
+						savedatacsv("sens_result.csv",continue_csv)
+						endreq=time.time()
+						print("total time process so far:",endreq-startreq)
+						time.sleep(4.1)
+						break
+					except (requests.exceptions.ConnectionError,requests.exceptions.ReadTimeout,):
+						print("server rate limit/error, please wait for neutralized",line,"\n\n")
+						time.sleep(9.1)
+						print("retrying",line,"\n\n")
+						retry_count+=1
+					if retry_count>=6:
+						print("skip this url after 6 retries",line,"\n\n")
+						endreq=time.time()
+						print("total time process so far:",endreq-startreq)
+						break
+					endreq=time.time()
+					print("total time process so far:",endreq-startreq)
+
+					
+                 
+                    
+
 
 
 def get_url_param(input_file="url.txt",domain=None):
@@ -490,7 +613,7 @@ def filterjsurl(input_file="url.txt",domain=None):
 							continue
 						if any(k.lower() in lower for k in js_skip_keywords):
 								continue
-						print(counturl," URL: ")
+						#print(counturl," URL: ")
 						out.write(url + "\n")
 
 async def helper_check_url(client, url):
@@ -523,44 +646,184 @@ async def checkurlstatus(input_file="jscleanurlsecret.txt",domain=None,output_fi
         for url in alive:
             f.write(url + "\n")
 
-def checkjsifhtml(content)->bool:
-    first_45 = content[:45].lower()
-    last_10 = content[-10:].lower()
+def checkjsifhtml(r)->bool:
+	content_type = r.headers.get("Content-Type", "").lower()
+	if "javascript" in content_type:
+		return True
+	else:
+		return False
 
-    # reject if first 45 chars contain html indicators
-    if any(keyword in first_45 for keyword in ("doctype", "html")):
-        return False
-
-    # reject if last 10 chars contain closing html indicator
-    if "</html>" in last_10:
-        return False
-    return True
+    
 def jsfindsecret(input_file="jscleanurlalive.txt",domain=None,output_file="jsfindsecret.txt"):
-	cleaned_urls=clean_urls(input_file)
 	if domain is not None:
 		path=f"{domain}/{output_file}"
+		output_file=f"{domain}/{output_file}"
+		input_file=f"{domain}/{input_file}"
+		ensure_temp_cache_dir(domain)
 	else:
 		path=output_file
-	with open(path, "w") as f:
+	with open(input_file, "r", encoding="utf-8") as file:
+		cleaned_urls = set()
+		while (line := file.readline()):
+			line = line.strip()
+			url=line
+			cleaned_urls.add(url)
+	
+	with open(path, "a") as f:
+		print("start js secret finding..",len(cleaned_urls),"urls to process")
+		continue_url=loadContinueFromJson("continue_progress.json")
+		latest_url=continue_url["latest_url_js"]
+		continue_url_status=False
 		for url in cleaned_urls:
-			if url.endswith(".js"):
-				print("[ + ] URL: "+url)
-				file = send_request(url) 
-				if checkjsifhtml(file)==False:
-					print("  [ - ] Skipped, looks like HTML content.")
-					continue
-				matched = parser_file(file,"all") 
-				if matched!=[]:
-					#f.write(f"File: {url}\n")
-					print(red+"[SENSITIVE CONTENT FOUND] "+url+endred)
-					for match in matched:
-						#f.write("  "+match+"\n")
-						print("  "+match)
+			if  (latest_url=="" and continue_url_status==False):
+				continue_url_status=True
+			elif url==latest_url :
+				continue_url_status=True
+				continue 
+			elif url!=latest_url and continue_url_status==False:
+				continue
+			if continue_url_status==True :
+				print("continue from latest url:",latest_url,"\n\nand now process",url)
+				retry_count=0
+				while True:
+					try:
+						if url.endswith(".js"):
+							#print("[ + ] URL: "+url)
+							print("fetching",url)
+							r= requests.get(url, timeout=10)
+							if checkjsifhtml(r) ==False:
+								print("  [ - ] Skipped, looks like HTML content.")
+								break
+							file = send_request(url) 
+							#if checkjsifhtml(file)==False:
+							#	print("  [ - ] Skipped, looks like HTML content.")
+							#	continue
+							#f.write("[ + ] URL: "+url + "\n")
+							matched = parser_file(file,"all") 
+							if matched!=[]:
+								f.write(f"URL: {url}\n")
+								print(red+"[SENSITIVE CONTENT FOUND] "+url+endred)
+								matchcount=0
+								for match in matched:
+									#f.write("  "+match+"\n")
+									match=(match.get('name')+'\t->\t'+match.get('matched').encode('ascii','ignore').decode('utf-8'))
+									print(" -->  ",(match))
+									f.write(" -->  " + match + "\n")
+									matchcount+=1
+						continue_url["latest_url_js"]=url
+						saveContinueToJson("continue_progress.json",continue_url)
+						break
+					except (requests.exceptions.ConnectionError,requests.exceptions.ReadTimeout):
+							print("server rate limit/error, please wait for neutralized",url,"\n\n")
+							time.sleep(9.1)
+							print("retrying",url,"\n\n")
+							retry_count+=1
+					if retry_count>=3:
+							print("skip this url after 3 retries",url,"\n\n")
+							break
+async def check_url_helper_clean(session, url):
+    try:
+        async with sem:
+            async with session.get(
+                url.strip(),
+                timeout=TIMEOUT,
+                allow_redirects=True
+            ) as resp:
+                return url, resp.status
+    except Exception:
+      return url, None
+async def maincheckalive(INPUT_FILE="jscleanurlsecret.txt",OUTPUT_ALIVE="jscleanurlalive.txt",TIMEOUT=10):
+    async with aiofiles.open(INPUT_FILE, "r") as f:
+        urls = await f.readlines()
 
+    timeout = aiohttp.ClientTimeout(total=TIMEOUT)
+    connector = aiohttp.TCPConnector(ssl=False)
+
+    async with aiohttp.ClientSession(
+        timeout=timeout,
+        connector=connector
+    ) as session:
+
+        tasks = [check_url_helper_clean(session, url) for url in urls]
+        results = await asyncio.gather(*tasks)
+
+    async with aiofiles.open(OUTPUT_ALIVE, "w") as alive:
+        for url, status in results:
+            if status == 200:
+                await alive.write(url)
 
 def getjsurlclean(input_file="url.txt",domain=None):
-	filterjsurl(input_file,domain)
-	asyncio.run(checkurlstatus("jscleanurlsecret.txt",domain,"jscleanurlalive.txt"))
+	start=time.time()
+	#filterjsurl(input_file,domain)
+	#asyncio.run(checkurlstatus("jscleanurlsecret.txt",domain,"jscleanurlalive.txt"))
+	
+	asyncio.run(maincheckalive())
+	print("end checking aliveness, elapsed time=", time.time()-start,"seconds")
+
 
 
 #asyncio.run(main())
+def countvulntocsv(input_file="sensitive_content_found.txt",output_file="sensitive_content_count.csv"):
+	INPUT_FILE = input_file
+	OUTPUT_FILE = output_file
+	CATEGORIES = [
+		"SPII",
+		"Database_or_Configuration_Leak",
+		"File_Log_Leak",
+		"Credentials",
+		"Contact_SPII",
+		"phone_number",
+	]
+	# regex patterns
+	re_url = re.compile(r"^URL:\s+(.*)")
+	re_finding = re.compile(r"--\|\>\s+([A-Za-z_ ]+)\s+->>")
+
+	results = []
+	current = None
+
+	with open(INPUT_FILE, "r", encoding="utf-8", errors="ignore") as f:
+		for line in f:
+			line = line.strip()
+
+			# new URL block
+			m_url = re_url.match(line)
+			if m_url:
+				if current:
+					results.append(current)
+
+				current = {
+					"url": m_url.group(1),
+					**{cat: 0 for cat in CATEGORIES}
+				}
+				continue
+
+			if not current:
+				continue
+
+			# finding line
+			m_find = re_finding.search(line)
+			if m_find:
+				raw_type = m_find.group(1).strip()
+
+				# normalize naming insanity
+				if raw_type.lower().startswith("phone"):
+					key = "phone_number"
+				else:
+					key = raw_type
+
+				if key in current:
+					current[key] += 1
+
+			# end marker
+			if line.startswith("========[END URL CONTENT]=<>==<>="):
+				results.append(current)
+				current = None
+
+	# write CSV
+	with open(OUTPUT_FILE, "w", newline="", encoding="utf-8") as csvfile:
+		writer = csv.DictWriter(
+			csvfile,
+			fieldnames=["url"] + CATEGORIES
+		)
+		writer.writeheader()
+		writer.writerows(results)

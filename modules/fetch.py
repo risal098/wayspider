@@ -1,7 +1,7 @@
 import requests
 import os
-import sys
 
+# mendapatkan semua URL history sebuah organisasi dari webarchive
 def fetch_website_wayback(rawfilename, domain):
     print("\n\ngetting all the history..")
     url = "https://web.archive.org/cdx/search/cdx"
@@ -14,12 +14,12 @@ def fetch_website_wayback(rawfilename, domain):
     try:
         with requests.get(url, params=params, stream=True) as response:
             response.raise_for_status()
-            with open(rawfilename, "w", encoding="utf-8") as file:
+            with open(rawfilename, "w", encoding="utf-8") as file: #streaming download ke text file
                 data = 0.0
                 for chunk in response.iter_content(chunk_size=8192):
                     if chunk:
                         file.write(chunk.decode("utf-8"))
                         data += 0.008192
-        print(f"Content appended to {rawfilename}, total of {data} MB")
+        print(f"Content appended to {rawfilename}")
     except requests.exceptions.RequestException as e:
         print(f"Error: {e}")
