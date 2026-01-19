@@ -6,6 +6,7 @@ from plugins.urlparameter import *
 from plugins.wpleak import *
 from modules.content_keyword import *
 from modules.continue_progress import *
+import modules.global_state
 import httpx
 import asyncio
 import json
@@ -366,6 +367,7 @@ def extract_text_from_bytes(data):
 			return html_to_text(data)
 
 		else:
+			modules.global_state.parsing_status="UNKOWN"
 			return ""
 	except KeyboardInterrupt:
 		raise
@@ -485,7 +487,7 @@ def wayback_url_fetcher(input_file):
 		print("filtered_auto.txt not found, auto run filter defaul")
 		filter_automate_url(supported_automation_extension_list[1])
 		#return
-	with open(input_file, "r", encoding="utf-8") as infile,  open("sensitive_content_found.txt","a") as f:
+	with open(input_file, "r", encoding="utf-8") as infile,  open("sensitive_content_found.txt","a") as f,  open("parse_error.txt","a") as parse_f:
 		print("start sensitive content keyword checking..")
 		continue_url=loadContinueFromJson("continue_progress.json")
 		continue_csv=loaddatacsv(filename="sens_result.csv")
@@ -496,6 +498,7 @@ def wayback_url_fetcher(input_file):
 			url = line.strip()
 			url = url.split()
 			url=url[1]
+			modules.global_state.parsing_status="normal"
 			#print("processing url:",url)
 			#print(latest_url=="")
 			if  (latest_url=="" and continue_url_status==False):
@@ -525,13 +528,14 @@ def wayback_url_fetcher(input_file):
 							print("matching keyword",time.time()-starttime)
 							print(text)
 							if textfound==set() and special_pdf_keywords.search(url):
+								modules.global_state.parsing_status="normal"
 								print("special pdf keyword found in url, we gonna fight one more time..")
 								pdf_data = io.BytesIO(data)  # Wrap binary content in BytesIO
 								doc = fitz.open(stream=pdf_data, filetype="pdf")  # Open the PDF
 								ocr_text=pdf_to_images_in_memory2(doc) + pdftext_to_text(data)
-								#print(ocr_text)
+								print(ocr_text)
 								textfound=match_sens_keywords(ocr_text,sensitive_content_keyword)
-							if textfound!=set():
+							if textfound!=set() :
 								print(red+"[SENSITIVE CONTENT FOUND] "+url+endred)
 								f.write(f"URL: {url}\n")
 								#print(textfound)
@@ -556,6 +560,10 @@ def wayback_url_fetcher(input_file):
 									if value==0:
 										continue_csv[key].append(0)
 								f.write(f"===<>===[END URL CONTENT]=<>==<>===\n")
+							elif modules.global_state.parsing_status=="UNKOWN":
+								print(red+"[PARSING ERROR] "+url+endred)
+								parse_f.write(f"{url}\n")
+								# do nothing, skip this url
 						continue_url["latest_url_basic"]=url
 						saveContinueToJson("continue_progress.json",continue_url)
 						savedatacsv("sens_result.csv",continue_csv)
@@ -572,6 +580,8 @@ def wayback_url_fetcher(input_file):
 						print("skip this url after 6 retries",line,"\n\n")
 						endreq=time.time()
 						print("total time process so far:",endreq-startreq)
+						print(red+"[REQUEST ERROR] "+url+endred)
+						parse_f.write(f"{url}\n")
 						break
 					endreq=time.time()
 					print("total time process so far:",endreq-startreq)
